@@ -30,7 +30,7 @@ class HeadInput(BaseModel):
 
 class SearchInput(BaseModel):
     business_identifier: str = Field(description="AWB or business identifier.")
-    node_base_url: str | None = Field(default=None, description="Optional node hint.")
+    node_base_url: str = Field(description="Base URL of the ONE Record node to search.")
 
 
 class DiscoverInput(BaseModel):
@@ -78,8 +78,6 @@ async def check_object_metadata(input: HeadInput, client: OneRecordClient) -> di
 async def search_shipment(input: SearchInput, client: OneRecordClient) -> dict:
     # NE:ONE-specific search path. Real composite queries are deployment-specific;
     # default convention: POST /logistics-objects/search with a business-id filter.
-    if not input.node_base_url:
-        raise ValueError("search_shipment requires node_base_url in Phase 1")
     base = input.node_base_url.rstrip("/")
     return await client.post(
         f"{base}/logistics-objects/search",

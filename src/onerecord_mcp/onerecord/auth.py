@@ -8,11 +8,13 @@ before any network I/O.
 from __future__ import annotations
 
 import base64
+import logging
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
+
 from onerecord_mcp.cache.redis import RedisTokenCache
 from onerecord_mcp.config import (
     BasicAuth,
@@ -22,10 +24,12 @@ from onerecord_mcp.config import (
     OAuth2Auth,
     PassthroughAuth,
 )
-from onerecord_mcp.onerecord.secrets import from_env
+from onerecord_mcp.onerecord.secrets import SecretNotFound, from_env
 
 # Token refresh buffer — refresh 30s before expiry to avoid races.
 TOKEN_REFRESH_BUFFER_SECONDS = 30
+
+_log = logging.getLogger(__name__)
 
 
 class AuthError(RuntimeError):
@@ -36,12 +40,17 @@ class UnknownNodeError(RuntimeError):
     """Confused-deputy guard hit — host not in registry."""
 
 
+def host_of(url: str) -> str:
+    """Return the netloc (host[:port]) of a URL."""
+    return urlparse(url).netloc
+
+
 class AuthStrategy(Protocol):
     base_url: str
 
     async def headers_for(self, request_headers: dict[str, str]) -> dict[str, str]: ...
 
-    def httpx_mounts(self) -> dict | None:
+    def httpx_client_kwargs(self) -> dict | None:
         """Optional per-strategy httpx transport (mTLS). Default None."""
         ...
 
@@ -55,7 +64,7 @@ class BearerStrategy:
         token = from_env(self.token_env)
         return {"Authorization": f"Bearer {token}"}
 
-    def httpx_mounts(self) -> dict | None:
+    def httpx_client_kwargs(self) -> dict | None:
         return None
 
 
@@ -71,7 +80,7 @@ class BasicStrategy:
         token = base64.b64encode(f"{u}:{p}".encode()).decode()
         return {"Authorization": f"Basic {token}"}
 
-    def httpx_mounts(self) -> dict | None:
+    def httpx_client_kwargs(self) -> dict | None:
         return None
 
 
@@ -117,7 +126,7 @@ class OAuth2Strategy:
             raise AuthError("oauth2 response missing access_token")
         return token, ttl
 
-    def httpx_mounts(self) -> dict | None:
+    def httpx_client_kwargs(self) -> dict | None:
         return None
 
 
@@ -130,9 +139,8 @@ class MTLSStrategy:
     async def headers_for(self, request_headers: dict[str, str]) -> dict[str, str]:
         return {}
 
-    def httpx_mounts(self) -> dict | None:
-        # httpx accepts (cert, key) tuple via the `cert=` arg on the client,
-        # surfaced via mounts so the client builder applies per-strategy.
+    def httpx_client_kwargs(self) -> dict | None:
+        # httpx accepts (cert, key) tuple via the `cert=` arg on the client.
         return {"cert": (self.cert_path, self.key_path)}
 
 
@@ -142,14 +150,15 @@ class PassthroughStrategy:
     header_name: str = "X-Upstream-Authorization"
 
     async def headers_for(self, request_headers: dict[str, str]) -> dict[str, str]:
-        value = request_headers.get(self.header_name)
+        target = self.header_name.lower()
+        value = next((v for k, v in request_headers.items() if k.lower() == target), None)
         if not value:
             raise AuthError(
                 f"passthrough strategy requires caller-supplied header: {self.header_name}"
             )
         return {"Authorization": value}
 
-    def httpx_mounts(self) -> dict | None:
+    def httpx_client_kwargs(self) -> dict | None:
         return None
 
 
@@ -158,16 +167,16 @@ class AuthRegistry:
     by_host: dict[str, AuthStrategy] = field(default_factory=dict)
 
     def add(self, strategy: AuthStrategy) -> None:
-        host = urlparse(strategy.base_url).netloc
-        if not host:
+        h = host_of(strategy.base_url)
+        if not h:
             raise AuthError(f"invalid base_url, cannot extract host: {strategy.base_url}")
-        self.by_host[host] = strategy
+        self.by_host[h] = strategy
 
     def resolve_for_uri(self, uri: str) -> AuthStrategy:
-        host = urlparse(uri).netloc
-        strategy = self.by_host.get(host)
+        h = host_of(uri)
+        strategy = self.by_host.get(h)
         if strategy is None:
-            raise UnknownNodeError(host)
+            raise UnknownNodeError(h)
         return strategy
 
 
@@ -202,3 +211,27 @@ def build_registry(nodes, cache: RedisTokenCache | None) -> AuthRegistry:
     for n in nodes:
         reg.add(build_strategy(n, cache))
     return reg
+
+
+def known_secret_values(strategies: list[AuthStrategy]) -> list[str]:
+    """Resolve and return secret values from env for redaction scanning.
+
+    Skips MTLSStrategy (file paths, not inline secrets) and PassthroughStrategy
+    (secrets come from request headers, handled by header-strip redaction).
+    A missing env var is logged as a warning — it does NOT crash the server.
+    """
+    values: list[str] = []
+    for s in strategies:
+        env_vars: list[str] = []
+        if isinstance(s, BearerStrategy):
+            env_vars = [s.token_env]
+        elif isinstance(s, BasicStrategy):
+            env_vars = [s.username_env, s.password_env]
+        elif isinstance(s, OAuth2Strategy):
+            env_vars = [s.client_id_env, s.client_secret_env]
+        for name in env_vars:
+            try:
+                values.append(from_env(name))
+            except SecretNotFound:
+                _log.warning("known_creds_preload: env var not set, skipping", extra={"env": name})
+    return values

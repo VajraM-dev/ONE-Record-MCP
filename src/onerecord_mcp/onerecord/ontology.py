@@ -40,7 +40,7 @@ class Ontology:
     async def validate(self, payload: dict) -> None:
         data_graph = Graph()
         # JSON-LD → RDF. rdflib's json-ld parser handles this directly.
-        data_graph.parse(data=orjson.dumps(payload).decode(), format="json-ld")
+        await asyncify(data_graph.parse)(data=orjson.dumps(payload).decode(), format="json-ld")
         conforms, results_graph, _ = await asyncify(pyshacl.validate)(
             data_graph=data_graph,
             shacl_graph=self.shapes,

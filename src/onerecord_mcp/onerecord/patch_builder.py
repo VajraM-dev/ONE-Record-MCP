@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import pendulum
+import uuid_utils as uuid
 
 CARGO_NS = "https://onerecord.iata.org/ns/cargo#"
 API_NS = "https://onerecord.iata.org/ns/api#"
@@ -32,7 +32,7 @@ def build_change(
     requestor_uri: str | None = None,
 ) -> dict:
     """Return a Change object body for a single-field update."""
-    change_id = f"change-{pendulum.now('UTC').int_timestamp}"
+    change_id = f"change-{uuid.uuid7()}"
     operations: list[dict] = []
     if old_value is not None:
         operations.append(_operation("DELETE", object_uri, field, old_value))

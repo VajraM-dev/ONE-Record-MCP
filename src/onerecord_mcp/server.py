@@ -19,7 +19,7 @@ from onerecord_mcp.cache.redis import make_cache
 from onerecord_mcp.config import load_nodes, settings
 from onerecord_mcp.errors import as_tool_response
 from onerecord_mcp.logging_setup import configure_logging, log
-from onerecord_mcp.onerecord.auth import build_registry
+from onerecord_mcp.onerecord.auth import build_registry, host_of, known_secret_values
 from onerecord_mcp.onerecord.client import OneRecordClient
 from onerecord_mcp.onerecord.ontology import Ontology
 from onerecord_mcp.tools.read import (
@@ -61,8 +61,8 @@ async def lifespan(server: FastMCP):
     cache = await make_cache()
     nodes = load_nodes()
     registry = build_registry(nodes, cache)
-    nodes_by_host = {n.base_url.split("//", 1)[-1].split("/", 1)[0]: n for n in nodes}
-    known_creds: list[str] = []  # extended at runtime if needed
+    nodes_by_host = {host_of(n.base_url): n for n in nodes}
+    known_creds = known_secret_values(list(registry.by_host.values()))
     ontology = Ontology.load()
     client = OneRecordClient(
         registry=registry, nodes_by_host=nodes_by_host, known_creds=known_creds

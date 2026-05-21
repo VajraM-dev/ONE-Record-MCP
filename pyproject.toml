@@ -16,7 +16,6 @@ dependencies = [
     "pendulum>=3.2.0",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.14.1",
-    "pyld>=3.0.0",
     "pyshacl>=0.31.0",
     "pyyaml>=6.0.3",
     "rdflib>=7.6.0",

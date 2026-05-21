@@ -47,3 +47,6 @@ async def as_tool_response(fn: Callable[[], Awaitable[Any]]) -> dict:
         return {"ok": False, "error": "redacted"}
     except ValueError as e:
         return {"ok": False, "error": "bad_input", "hint": str(e)}
+    except Exception as e:
+        log.error("internal_error", error_type=type(e).__name__, exc_info=True)
+        return {"ok": False, "error": "internal"}

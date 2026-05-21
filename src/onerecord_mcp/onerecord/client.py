@@ -2,7 +2,7 @@
 
 Retry policy:
   - GET/HEAD: 3x exp backoff on 5xx + network
-  - POST/PATCH: retry only on 5xx + network, NEVER on 4xx
+  - POST/PATCH: retry on 5xx + network, NEVER on 4xx
   - Honor Retry-After header
 """
 
@@ -11,14 +11,13 @@ from __future__ import annotations
 import asyncio
 import random
 from dataclasses import dataclass
-from typing import Any
 
 import httpx
 import orjson
 
 from onerecord_mcp.config import NodeConfig
 from onerecord_mcp.logging_setup import log
-from onerecord_mcp.onerecord.auth import AuthRegistry, UnknownNodeError  # noqa: F401
+from onerecord_mcp.onerecord.auth import AuthRegistry, host_of
 
 REDACT_HEADERS = {"authorization", "cookie", "set-cookie", "x-upstream-authorization"}
 MAX_BODY_EXCERPT = 2048
@@ -92,7 +91,7 @@ class OneRecordClient:
     ) -> dict:
         request_headers = request_headers or {}
         strategy = self.registry.resolve_for_uri(uri)  # raises UnknownNodeError
-        host = strategy.base_url.split("//", 1)[-1].split("/", 1)[0]
+        host = host_of(strategy.base_url)
         node = self.nodes_by_host[host]
 
         auth_headers = await strategy.headers_for(request_headers)
@@ -103,7 +102,7 @@ class OneRecordClient:
             **(extra_headers or {}),
         }
 
-        mounts = strategy.httpx_mounts() or {}
+        client_kwargs = strategy.httpx_client_kwargs() or {}
         timeout = httpx.Timeout(
             connect=node.connect_timeout_seconds,
             read=node.read_timeout_seconds,
@@ -111,15 +110,13 @@ class OneRecordClient:
             pool=node.read_timeout_seconds,
         )
 
-        idempotent = method in ("GET", "HEAD")
-        attempts = RETRY_MAX_ATTEMPTS if idempotent else 1
         last_exc: Exception | None = None
-        for attempt in range(1, attempts + 1):
+        for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
             try:
                 async with httpx.AsyncClient(
                     timeout=timeout,
                     http2=True,
-                    **mounts,
+                    **client_kwargs,
                 ) as client:
                     if body is not None:
                         r = await client.request(
@@ -128,20 +125,18 @@ class OneRecordClient:
                     else:
                         r = await client.request(method, uri, headers=headers)
 
-                if r.status_code >= 500 and idempotent:
+                if r.status_code >= 500:
                     last_exc = UpstreamError(r.status_code, _body_excerpt(r), hint="upstream_5xx")
                     await _backoff(attempt, r)
                     continue
 
-                if r.status_code >= 400 or not idempotent and r.status_code >= 500:  # noqa: RUF021
+                if r.status_code >= 400:
                     raise UpstreamError(r.status_code, _body_excerpt(r), hint=_hint(r.status_code))
 
                 payload = _parse_payload(r)
                 return self._redact(payload)
             except httpx.HTTPError as exc:
                 last_exc = NetworkError(str(exc))
-                if not idempotent:
-                    raise NetworkError(str(exc)) from exc
                 await _backoff(attempt, response=None)
         assert last_exc is not None
         raise last_exc
@@ -186,7 +181,7 @@ def _parse_payload(response: httpx.Response) -> dict:
     if not response.content:
         return {"_status": response.status_code, "_headers": dict(response.headers)}
     try:
-        body: Any = orjson.loads(response.content)
+        body = orjson.loads(response.content)
     except orjson.JSONDecodeError:
         body = response.text
     return {
