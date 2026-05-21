@@ -1,0 +1,5 @@
+nodes:
+  - base_url: http://neone:8080
+    auth:
+      type: bearer
+      token_env: NEONE_BEARER
