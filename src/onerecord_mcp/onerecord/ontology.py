@@ -17,6 +17,7 @@ from rdflib.namespace import SH
 ONTOLOGY_DIR = Path(__file__).resolve().parents[3] / "ontology"
 CARGO_TTL = ONTOLOGY_DIR / "iata-cargo-3.2.0.ttl"
 API_TTL = ONTOLOGY_DIR / "one-record-api-2.2.0.ttl"
+SHAPES_TTL = ONTOLOGY_DIR / "iata-shapes.ttl"
 
 
 class OntologyError(RuntimeError):
@@ -32,7 +33,7 @@ class Ontology:
     @classmethod
     def load(cls) -> Ontology:
         g = Graph()
-        for path in (CARGO_TTL, API_TTL):
+        for path in (CARGO_TTL, API_TTL, SHAPES_TTL):
             if path.exists():
                 g.parse(path, format="turtle")
         return cls(shapes=g)

@@ -28,7 +28,9 @@ async def as_tool_response(fn: Callable[[], Awaitable[Any]]) -> dict:
     except OntologyError as e:
         return {"ok": False, "error": "ontology", "violations": e.violations}
     except UpstreamError as e:
-        if e.status == 412:
+        # 412 = HTTP precondition_failed (If-Match). NE:ONE uses 422 + body
+        # message containing "revision" for stale-PATCH detection.
+        if e.status == 412 or (e.status == 422 and "revision" in e.body_excerpt.lower()):
             return {
                 "ok": False,
                 "error": "stale_revision",

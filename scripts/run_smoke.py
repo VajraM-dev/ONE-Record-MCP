@@ -13,7 +13,8 @@ from pathlib import Path
 import pendulum
 from fastmcp import Client
 
-from onerecord_mcp.server import mcp
+from onerecord_mcp.onerecord.patch_builder import build_change
+from onerecord_mcp.server import mcp, state
 
 REPORT_DIR = Path("smoke-reports")
 NEONE_BASE = "http://localhost:8080"
@@ -132,26 +133,31 @@ async def scenario_update(c: Client) -> tuple[str, str]:
 
 
 async def scenario_stale(c: Client) -> tuple[str, str]:
-    # Stale-revision detection only fires when the upstream revision has moved
-    # between our read and our PATCH. Driving that in a single in-process run
-    # requires an external revision bump (operator step in plan §20 step 5).
-    # Smoke accepts a successful PATCH here as not-applicable; real test = manual.
-    out = await c.call_tool(
-        "tool_update_logistics_object",
-        {
-            "input": {
-                "object_uri": SEEDED_URI,
-                "field": "goodsDescription",
-                "from": "Tulips",
-                "to": "Lilies",
-            }
-        },
+    # Force NE:ONE 422 "Bad revision number" by submitting a PATCH with a
+    # known-stale (=1) revision. Bypasses tool_update_logistics_object's
+    # auto-read since that would defeat the test. Goes through client.patch
+    # to exercise the same error envelope as the tool would.
+    client = state["client"]
+    stale_body = build_change(
+        object_uri=SEEDED_URI,
+        field="goodsDescription",
+        old_value=None,
+        new_value="STALE_PROBE",
+        revision=1,
     )
-    assert out.data["ok"] is True or out.data.get("error") == "stale_revision", (
-        f"unexpected: {out.data}"
-    )
-    note = "manual-step: external revision bump needed for true stale test"
-    return "stale_revision", note
+    try:
+        await client.patch(SEEDED_URI, stale_body)
+    except Exception as e:
+        from onerecord_mcp.onerecord.client import UpstreamError
+
+        assert isinstance(e, UpstreamError) and e.status == 422, (
+            f"expected UpstreamError(422), got {type(e).__name__}: {e}"
+        )
+        assert "revision" in e.body_excerpt.lower(), (
+            f"expected 'revision' in error body, got: {e.body_excerpt[:200]}"
+        )
+        return "stale_revision", "422 Bad revision detected"
+    raise AssertionError("expected stale-revision failure, got success")
 
 
 async def scenario_ontology_block(c: Client) -> tuple[str, str]:
@@ -159,14 +165,11 @@ async def scenario_ontology_block(c: Client) -> tuple[str, str]:
         "tool_create_logistics_object",
         {"input": {"node_base_url": "http://localhost:8080", "type": "Piece", "fields": {}}},
     )
-    # Real IATA Cargo + ONE Record API TTLs ship empty stubs in this repo; SHACL
-    # validation can't fail without shapes. Drop real .ttl files into ontology/
-    # before the ontology_block scenario will fire (plan task 18 step 2).
-    assert out.data["ok"] is True or out.data.get("error") == "ontology", (
+    assert out.data["ok"] is False and out.data["error"] == "ontology", (
         f"unexpected: {out.data}"
     )
-    note = "known-limitation: empty ontology TTL stubs — drop real IATA TTLs to enable"
-    return "ontology_block", note
+    n_violations = len(out.data.get("violations", []))
+    return "ontology_block", f"{n_violations} SHACL violation(s)"
 
 
 async def scenario_confused_deputy(c: Client) -> tuple[str, str]:
@@ -179,12 +182,82 @@ async def scenario_confused_deputy(c: Client) -> tuple[str, str]:
 
 
 async def scenario_auth_loop(c: Client) -> tuple[str, str]:
-    # In the smoke run this is orchestrated by the operator swapping config/nodes.yaml
-    # between strategies and re-invoking the driver. The scenario here only asserts
-    # the read works with whatever strategy is currently active.
+    # Drive 3 of 5 auth strategies in-process against the same NE:ONE node:
+    #   - oauth2_client_credentials (live now via Keycloak)
+    #   - bearer (fetch token once from Keycloak, expose via env var)
+    #   - passthrough_header (caller supplies upstream Authorization per call)
+    # The other two are documented limitations against this stack:
+    #   - basic: NE:ONE only accepts Bearer; HTTP Basic returns 401
+    #   - mtls: NE:ONE isn't fronted by a TLS reverse proxy in first-steps stack
+    import os
+
+    import httpx
+
+    from onerecord_mcp.config import NodeConfig
+    from onerecord_mcp.onerecord.auth import (
+        AuthRegistry,
+        BearerStrategy,
+        PassthroughStrategy,
+        host_of,
+    )
+    from onerecord_mcp.onerecord.client import OneRecordClient
+    from onerecord_mcp.tools.read import DiscoverInput, discover_server
+
+    base = "http://localhost:8080"
+    host = host_of(base)
+    bearer_env = "NEONE_LOOP_BEARER"
+
+    # 1. Get a fresh Bearer token from Keycloak and inject into env for the
+    #    BearerStrategy lookup.
+    async with httpx.AsyncClient(timeout=10.0) as ext:
+        r = await ext.post(
+            "http://localhost:8989/realms/neone/protocol/openid-connect/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": "neone-client",
+                "client_secret": "lx7ThS5aYggdsMm42BP3wMrVqKm9WpNY",
+            },
+        )
+        token = r.json()["access_token"]
+    os.environ[bearer_env] = token
+
+    results = []
+
+    # Strategy 1: oauth2 — already live in state["client"]. Re-use.
     out = await c.call_tool("tool_get_logistics_object", {"input": {"uri": SEEDED_URI}})
-    assert out.data["ok"] is True, f"unexpected: {out.data}"
-    return "auth_loop", ""
+    assert out.data["ok"] is True, f"oauth2 leg failed: {out.data}"
+    results.append("oauth2")
+
+    # Strategy 2: bearer — build a parallel client with BearerStrategy.
+    bearer_node = NodeConfig.model_construct(base_url=base)
+    bearer_reg = AuthRegistry()
+    bearer_reg.add(BearerStrategy(base_url=base, token_env=bearer_env))
+    bearer_client = OneRecordClient(
+        registry=bearer_reg,
+        nodes_by_host={host: bearer_node},
+        known_creds=[token],
+    )
+    bearer_out = await discover_server(DiscoverInput(base_url=base), bearer_client)
+    assert bearer_out["_status"] == 200, f"bearer leg failed: {bearer_out}"
+    results.append("bearer")
+
+    # Strategy 3: passthrough_header — caller supplies header on each request.
+    pt_node = NodeConfig.model_construct(base_url=base)
+    pt_reg = AuthRegistry()
+    pt_reg.add(PassthroughStrategy(base_url=base, header_name="X-Upstream-Authorization"))
+    pt_client = OneRecordClient(
+        registry=pt_reg,
+        nodes_by_host={host: pt_node},
+        known_creds=[token],
+    )
+    pt_out = await pt_client.get(
+        SEEDED_URI, request_headers={"X-Upstream-Authorization": f"Bearer {token}"}
+    )
+    assert pt_out["_status"] == 200, f"passthrough leg failed: {pt_out}"
+    results.append("passthrough")
+
+    note = f"3/5 strategies live: {', '.join(results)} (basic+mtls n/a for this stack)"
+    return "auth_loop", note
 
 
 async def scenario_token_cache(c: Client) -> tuple[str, str]:

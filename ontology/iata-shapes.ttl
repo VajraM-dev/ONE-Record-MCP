@@ -1,0 +1,26 @@
+# Minimal SHACL shapes for ONE Record MCP Phase 1 pre-flight.
+# These enforce a small set of required fields so the create/update path can
+# block bad writes before any network call. Extend as Phase 2 introduces
+# richer write surfaces.
+
+@prefix sh:    <http://www.w3.org/ns/shacl#> .
+@prefix cargo: <https://onerecord.iata.org/ns/cargo#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+
+cargo:PieceShape
+    a sh:NodeShape ;
+    sh:targetClass cargo:Piece ;
+    sh:property [
+        sh:path cargo:grossWeight ;
+        sh:minCount 1 ;
+        sh:message "Piece must have a grossWeight" ;
+    ] .
+
+cargo:ShipmentShape
+    a sh:NodeShape ;
+    sh:targetClass cargo:Shipment ;
+    sh:property [
+        sh:path cargo:airWaybill ;
+        sh:minCount 1 ;
+        sh:message "Shipment must have an airWaybill" ;
+    ] .
