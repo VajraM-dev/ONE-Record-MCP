@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -13,27 +13,19 @@ CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 NODES_YAML = CONFIG_DIR / "nodes.yaml"
 
 
-class AuthType(StrEnum):
-    bearer = "bearer"
-    basic = "basic"
-    oauth2_client_credentials = "oauth2_client_credentials"
-    mtls = "mtls"
-    passthrough_header = "passthrough_header"
-
-
 class BearerAuth(BaseModel):
-    type: AuthType = AuthType.bearer
+    type: Literal["bearer"] = "bearer"
     token_env: str
 
 
 class BasicAuth(BaseModel):
-    type: AuthType = AuthType.basic
+    type: Literal["basic"] = "basic"
     username_env: str
     password_env: str
 
 
 class OAuth2Auth(BaseModel):
-    type: AuthType = AuthType.oauth2_client_credentials
+    type: Literal["oauth2_client_credentials"] = "oauth2_client_credentials"
     client_id_env: str
     client_secret_env: str
     token_url: str
@@ -41,13 +33,13 @@ class OAuth2Auth(BaseModel):
 
 
 class MTLSAuth(BaseModel):
-    type: AuthType = AuthType.mtls
+    type: Literal["mtls"] = "mtls"
     cert_path: str
     key_path: str
 
 
 class PassthroughAuth(BaseModel):
-    type: AuthType = AuthType.passthrough_header
+    type: Literal["passthrough_header"] = "passthrough_header"
     header_name: str = "X-Upstream-Authorization"
 
 

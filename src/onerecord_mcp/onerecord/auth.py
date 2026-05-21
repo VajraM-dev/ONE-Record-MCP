@@ -17,7 +17,6 @@ import pendulum
 
 from onerecord_mcp.cache.redis import RedisTokenCache
 from onerecord_mcp.config import (
-    AuthType,
     BasicAuth,
     BearerAuth,
     MTLSAuth,
@@ -207,6 +206,4 @@ def build_registry(nodes, cache: RedisTokenCache | None) -> AuthRegistry:
     return reg
 
 
-# Quieten the import-time unused warning for AuthType.
-_ = AuthType
 _ = pendulum
