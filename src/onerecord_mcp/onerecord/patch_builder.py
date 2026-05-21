@@ -1,15 +1,17 @@
-"""High-level intent → W3C Linked Data PATCH Change/Operation body.
+"""High-level intent → IATA ONE Record Change Request body.
 
 Intent example:
     {"object_uri": "https://.../obj-1",
-     "field": "grossWeight",
-     "from": {"value": 20, "unit": "KGM"},
-     "to":   {"value": 25, "unit": "KGM"}}
+     "field": "goodsDescription",
+     "from": "Roses",
+     "to":   "Tulips",
+     "revision": 1}
 
-Produces a Change object with two Operations: DELETE the old triple(s),
-ADD the new one(s). Datatype IRIs, blank-node management, and revision
-tracking are all the caller's responsibility on the upstream side; this
-module only generates the body.
+Produces an `api:Change` body with `api:hasOperation` entries: DELETE the
+old triple, ADD the new one, plus `api:hasRevision` (required by NE:ONE).
+Operation shape per IATA spec: `api:op {@id: api:ADD|api:DELETE}`,
+`api:s` (plain URI string), `api:p` (plain predicate IRI string), `api:o`
+(list of `api:OperationObject` with `api:hasValue` + `api:hasDatatype`).
 """
 
 from __future__ import annotations
@@ -29,9 +31,10 @@ def build_change(
     field: str,
     old_value: Any,
     new_value: Any,
+    revision: int = 1,
     requestor_uri: str | None = None,
 ) -> dict:
-    """Return a Change object body for a single-field update."""
+    """Return an api:Change body for a single-field update."""
     change_id = f"change-{uuid.uuid7()}"
     operations: list[dict] = []
     if old_value is not None:
@@ -40,48 +43,64 @@ def build_change(
         operations.append(_operation("ADD", object_uri, field, new_value))
 
     body = {
-        "@context": {"@vocab": API_NS, "cargo": CARGO_NS, "xsd": XSD_NS},
-        "@type": "Change",
+        "@context": {"api": API_NS, "cargo": CARGO_NS, "xsd": XSD_NS},
+        "@type": "api:Change",
         "@id": f"{object_uri}#{change_id}",
-        "operations": operations,
+        "api:hasLogisticsObject": {"@id": object_uri},
+        "api:hasDescription": f"Change {field}",
+        "api:hasOperation": operations,
+        "api:hasRevision": {
+            "@type": f"{XSD_NS}positiveInteger",
+            "@value": str(revision),
+        },
     }
     if requestor_uri:
-        body["requestor"] = {"@id": requestor_uri}
+        body["api:hasRequestor"] = {"@id": requestor_uri}
     return body
 
 
 def _operation(op_type: str, subject_uri: str, field: str, value: Any) -> dict:
     return {
-        "@type": "Operation",
-        "operationType": op_type,
-        "subject": {"@id": subject_uri},
-        "predicate": {"@id": f"{CARGO_NS}{field}"},
-        "object": _to_object(value),
+        "@type": "api:Operation",
+        "api:op": {"@id": f"api:{op_type}"},
+        "api:s": subject_uri,
+        "api:p": f"{CARGO_NS}{field}",
+        "api:o": [_operation_object(value)],
     }
 
 
-def _to_object(value: Any) -> dict:
+def _operation_object(value: Any) -> dict:
     if isinstance(value, dict):
-        # Quantity literal { "value": ..., "unit": ... } -> blank node.
         if "value" in value and "unit" in value:
             return {
-                "@type": f"{CARGO_NS}Value",
-                f"{CARGO_NS}numericalValue": {
-                    "@value": str(value["value"]),
-                    "@type": f"{XSD_NS}decimal",
-                },
-                f"{CARGO_NS}unit": {"@value": value["unit"]},
+                "@type": "api:OperationObject",
+                "api:hasValue": str(value["value"]),
+                "api:hasDatatype": f"{XSD_NS}decimal",
+                "api:hasUnit": value["unit"],
             }
-        # Already-shaped JSON-LD literal.
-        return value
+        return {"@type": "api:OperationObject", **value}
     if isinstance(value, bool):
-        return {"@value": "true" if value else "false", "@type": f"{XSD_NS}boolean"}
+        return {
+            "@type": "api:OperationObject",
+            "api:hasValue": "true" if value else "false",
+            "api:hasDatatype": f"{XSD_NS}boolean",
+        }
     if isinstance(value, int):
-        return {"@value": str(value), "@type": f"{XSD_NS}integer"}
+        return {
+            "@type": "api:OperationObject",
+            "api:hasValue": str(value),
+            "api:hasDatatype": f"{XSD_NS}integer",
+        }
     if isinstance(value, float):
-        return {"@value": str(value), "@type": f"{XSD_NS}decimal"}
+        return {
+            "@type": "api:OperationObject",
+            "api:hasValue": str(value),
+            "api:hasDatatype": f"{XSD_NS}decimal",
+        }
     if isinstance(value, str):
-        if value.startswith(("http://", "https://")):
-            return {"@id": value}
-        return {"@value": value, "@type": f"{XSD_NS}string"}
+        return {
+            "@type": "api:OperationObject",
+            "api:hasValue": value,
+            "api:hasDatatype": f"{XSD_NS}string",
+        }
     raise ValueError(f"unsupported value type for PATCH operation: {type(value).__name__}")

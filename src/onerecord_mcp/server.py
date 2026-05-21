@@ -13,10 +13,11 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+from dotenv import load_dotenv
 from fastmcp import FastMCP
 
 from onerecord_mcp.cache.redis import make_cache
-from onerecord_mcp.config import load_nodes, settings
+from onerecord_mcp.config import CONFIG_DIR, load_nodes, settings
 from onerecord_mcp.errors import as_tool_response
 from onerecord_mcp.logging_setup import configure_logging, log
 from onerecord_mcp.onerecord.auth import build_registry, host_of, known_secret_values
@@ -55,6 +56,7 @@ state: dict = {}
 
 @asynccontextmanager
 async def lifespan(server: FastMCP):
+    load_dotenv(CONFIG_DIR / "local.env", override=False)
     configure_logging()
     log.info("server_starting", redis_url=settings.redis_url)
 

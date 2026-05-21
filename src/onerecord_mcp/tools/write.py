@@ -61,20 +61,18 @@ async def update_logistics_object(
     input: UpdateInput, client: OneRecordClient, ontology: Ontology
 ) -> dict:
     current = await client.get(input.object_uri)
-    revision = current.get("_headers", {}).get("etag") or current.get("_headers", {}).get(
-        "last-modified"
-    )
+    headers = current.get("_headers", {})
+    revision = int(headers.get("revision") or headers.get("latest-revision") or 1)
+    if_match = headers.get("etag") or headers.get("last-modified")
     change_body = build_change(
         object_uri=input.object_uri,
         field=input.field,
         old_value=input.from_value,
         new_value=input.to_value,
+        revision=revision,
     )
-    # Best-effort pre-flight: build projected state and validate.
-    # In Phase 1 we validate the change body shape; full projected-state
-    # validation requires applying the patch locally and is deferred.
     await ontology.validate(change_body)
-    return await client.patch(input.object_uri, change_body, if_match=revision)
+    return await client.patch(input.object_uri, change_body, if_match=if_match)
 
 
 async def subscribe_to_changes(input: SubscribeInput) -> dict:

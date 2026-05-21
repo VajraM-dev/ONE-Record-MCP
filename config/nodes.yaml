@@ -1,5 +1,7 @@
 nodes:
-  - base_url: http://neone:8080
+  - base_url: http://localhost:8080
     auth:
-      type: bearer
-      token_env: NEONE_BEARER
+      type: oauth2_client_credentials
+      client_id_env: NEONE_CLIENT_ID
+      client_secret_env: NEONE_CLIENT_SECRET
+      token_url: http://localhost:8989/realms/neone/protocol/openid-connect/token
