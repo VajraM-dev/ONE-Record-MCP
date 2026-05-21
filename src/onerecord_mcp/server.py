@@ -54,8 +54,21 @@ from onerecord_mcp.tools.write import (
 state: dict = {}
 
 
+def _parse_host_rewrites(raw: str | None) -> dict[str, str]:
+    if not raw:
+        return {}
+    out: dict[str, str] = {}
+    for pair in raw.split(","):
+        if "=" in pair:
+            k, v = pair.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
 @asynccontextmanager
 async def lifespan(server: FastMCP):
+    import os
+
     load_dotenv(CONFIG_DIR / "local.env", override=False)
     configure_logging()
     log.info("server_starting", redis_url=settings.redis_url)
@@ -66,8 +79,12 @@ async def lifespan(server: FastMCP):
     nodes_by_host = {host_of(n.base_url): n for n in nodes}
     known_creds = known_secret_values(list(registry.by_host.values()))
     ontology = Ontology.load()
+    rewrites = _parse_host_rewrites(os.environ.get("OUTBOUND_HOST_REWRITES"))
     client = OneRecordClient(
-        registry=registry, nodes_by_host=nodes_by_host, known_creds=known_creds
+        registry=registry,
+        nodes_by_host=nodes_by_host,
+        known_creds=known_creds,
+        outbound_host_rewrites=rewrites,
     )
 
     state["cache"] = cache
@@ -145,7 +162,16 @@ async def tool_signal_issue(input: VerificationInput) -> dict:
 
 
 def main() -> None:
-    mcp.run()
+    import os
+
+    transport = os.environ.get("MCP_TRANSPORT", "stdio")
+    if transport == "stdio":
+        mcp.run()
+        return
+    host = os.environ.get("MCP_HOST", "0.0.0.0")
+    port = int(os.environ.get("MCP_PORT", "8765"))
+    path = os.environ.get("MCP_PATH", "/mcp")
+    mcp.run(transport=transport, host=host, port=port, path=path)
 
 
 if __name__ == "__main__":

@@ -10,14 +10,27 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import os
+
 import pendulum
+from dotenv import load_dotenv
 from fastmcp import Client
 
 from onerecord_mcp.onerecord.patch_builder import build_change
-from onerecord_mcp.server import mcp, state
+
+# Driver runs on the host; pull NEONE_CLIENT_ID/SECRET out of config/local.env
+# so the OAuth2Strategy used by scenario_stale can resolve them via from_env.
+load_dotenv(Path(__file__).resolve().parents[1] / "config" / "local.env", override=False)
+
+MCP_URL = os.environ.get("MCP_URL", "http://localhost:8765/mcp")
 
 REPORT_DIR = Path("smoke-reports")
+# Canonical NE:ONE base — same string seen by both driver (host) and MCP
+# (container). MCP rewrites the outbound HTTP destination via
+# OUTBOUND_HOST_REWRITES so this URI works from inside the docker network.
 NEONE_BASE = "http://localhost:8080"
+NEONE_HOST_BASE = NEONE_BASE  # alias for clarity at local-client call sites
+KC_HOST_BASE = "http://localhost:8989"
 SEED_URI_FILE = REPORT_DIR / "seeded-uri.txt"
 
 
@@ -30,6 +43,7 @@ def _seeded_uri() -> str:
 
 
 SEEDED_URI = _seeded_uri()
+SEEDED_URI_HOST = SEEDED_URI  # canonical host now matches everywhere
 
 
 @dataclass
@@ -45,7 +59,7 @@ async def main() -> int:
     REPORT_DIR.mkdir(exist_ok=True)
     results: list[Result] = []
 
-    async with Client(mcp) as c:
+    async with Client(MCP_URL) as c:
         for fn in SCENARIOS:
             start = pendulum.now()
             try:
@@ -93,7 +107,7 @@ async def scenario_head(c: Client) -> tuple[str, str]:
 async def scenario_search(c: Client) -> tuple[str, str]:
     out = await c.call_tool(
         "tool_search_shipment",
-        {"input": {"business_identifier": "020-12345678", "node_base_url": "http://localhost:8080"}},
+        {"input": {"business_identifier": "020-12345678", "node_base_url": NEONE_BASE}},
     )
     # NE:ONE has no /logistics-objects/search endpoint with our payload shape —
     # search is deployment-specific. Smoke accepts upstream 400 as a known limitation.
@@ -106,7 +120,7 @@ async def scenario_create(c: Client) -> tuple[str, str]:
         "tool_create_logistics_object",
         {
             "input": {
-                "node_base_url": "http://localhost:8080",
+                "node_base_url": NEONE_BASE,
                 "type": "Piece",
                 "fields": {"grossWeight": {"value": 50, "unit": "KGM"}},
             }
@@ -134,36 +148,48 @@ async def scenario_update(c: Client) -> tuple[str, str]:
 
 async def scenario_stale(c: Client) -> tuple[str, str]:
     # Force NE:ONE 422 "Bad revision number" by submitting a PATCH with a
-    # known-stale (=1) revision. Bypasses tool_update_logistics_object's
-    # auto-read since that would defeat the test. Goes through client.patch
-    # to exercise the same error envelope as the tool would.
-    client = state["client"]
+    # known-stale revision. MCP tool would auto-read and use the fresh
+    # revision, defeating the test — so this scenario builds a local
+    # OneRecordClient and hits client.patch directly.
+    from onerecord_mcp.config import NodeConfig
+    from onerecord_mcp.onerecord.auth import AuthRegistry, OAuth2Strategy, host_of
+    from onerecord_mcp.onerecord.client import OneRecordClient, UpstreamError
+
+    base = NEONE_HOST_BASE
+    host = host_of(base)
+    reg = AuthRegistry()
+    reg.add(
+        OAuth2Strategy(
+            base_url=base,
+            client_id_env="NEONE_CLIENT_ID",
+            client_secret_env="NEONE_CLIENT_SECRET",
+            token_url=f"{KC_HOST_BASE}/realms/neone/protocol/openid-connect/token",
+        )
+    )
+    node = NodeConfig.model_construct(base_url=base)
+    local = OneRecordClient(registry=reg, nodes_by_host={host: node}, known_creds=[])
     stale_body = build_change(
-        object_uri=SEEDED_URI,
+        object_uri=SEEDED_URI_HOST,
         field="goodsDescription",
         old_value=None,
         new_value="STALE_PROBE",
         revision=1,
     )
     try:
-        await client.patch(SEEDED_URI, stale_body)
-    except Exception as e:
-        from onerecord_mcp.onerecord.client import UpstreamError
-
-        assert isinstance(e, UpstreamError) and e.status == 422, (
-            f"expected UpstreamError(422), got {type(e).__name__}: {e}"
-        )
+        await local.patch(SEEDED_URI_HOST, stale_body)
+    except UpstreamError as e:
+        assert e.status == 422, f"expected 422, got {e.status}: {e.body_excerpt[:200]}"
         assert "revision" in e.body_excerpt.lower(), (
-            f"expected 'revision' in error body, got: {e.body_excerpt[:200]}"
+            f"expected 'revision' in body, got: {e.body_excerpt[:200]}"
         )
         return "stale_revision", "422 Bad revision detected"
-    raise AssertionError("expected stale-revision failure, got success")
+    raise AssertionError("expected UpstreamError(422), got success")
 
 
 async def scenario_ontology_block(c: Client) -> tuple[str, str]:
     out = await c.call_tool(
         "tool_create_logistics_object",
-        {"input": {"node_base_url": "http://localhost:8080", "type": "Piece", "fields": {}}},
+        {"input": {"node_base_url": NEONE_BASE, "type": "Piece", "fields": {}}},
     )
     assert out.data["ok"] is False and out.data["error"] == "ontology", (
         f"unexpected: {out.data}"
@@ -203,7 +229,7 @@ async def scenario_auth_loop(c: Client) -> tuple[str, str]:
     from onerecord_mcp.onerecord.client import OneRecordClient
     from onerecord_mcp.tools.read import DiscoverInput, discover_server
 
-    base = "http://localhost:8080"
+    base = NEONE_HOST_BASE
     host = host_of(base)
     bearer_env = "NEONE_LOOP_BEARER"
 
@@ -211,7 +237,7 @@ async def scenario_auth_loop(c: Client) -> tuple[str, str]:
     #    BearerStrategy lookup.
     async with httpx.AsyncClient(timeout=10.0) as ext:
         r = await ext.post(
-            "http://localhost:8989/realms/neone/protocol/openid-connect/token",
+            f"{KC_HOST_BASE}/realms/neone/protocol/openid-connect/token",
             data={
                 "grant_type": "client_credentials",
                 "client_id": "neone-client",
@@ -251,7 +277,7 @@ async def scenario_auth_loop(c: Client) -> tuple[str, str]:
         known_creds=[token],
     )
     pt_out = await pt_client.get(
-        SEEDED_URI, request_headers={"X-Upstream-Authorization": f"Bearer {token}"}
+        SEEDED_URI_HOST, request_headers={"X-Upstream-Authorization": f"Bearer {token}"}
     )
     assert pt_out["_status"] == 200, f"passthrough leg failed: {pt_out}"
     results.append("passthrough")

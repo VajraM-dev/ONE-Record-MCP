@@ -3,50 +3,37 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+    image: onerecord-mcp:dev
+    container_name: onerecord-mcp
     env_file: ../config/local.env
+    environment:
+      MCP_TRANSPORT: http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8765"
+      MCP_PATH: /mcp
     volumes:
       - ../config:/app/config:ro
+      - ../ontology:/app/ontology:ro
+    ports:
+      - "8765:8765"
     depends_on:
       redis:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
-      neone:
-        condition: service_healthy
-    stdin_open: true
-    tty: true
+    networks:
+      - neone
 
   redis:
     image: redis:7-alpine
+    container_name: redis
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+    networks:
+      - neone
 
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: app
-      POSTGRES_PASSWORD: app
-      POSTGRES_DB: onerecord_mcp
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "app"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
+networks:
   neone:
-    # TODO(Task 17 prep): replace with the actual NE:ONE image tag once verified.
-    # Fallback: build from https://github.com/NE-ONE/ne-one-server
-    image: ne-one-server:dev
-    build:
-      context: ./neone
-      dockerfile: Dockerfile
-    ports:
-      - "8080:8080"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+    name: docker-compose_default
+    external: true

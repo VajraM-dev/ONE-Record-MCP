@@ -70,6 +70,10 @@ async def main() -> None:
         location = r.headers.get("Location") or r.headers.get("location")
         if not location:
             raise SystemExit("NE:ONE returned 201 with no Location header")
+        # NE:ONE issues canonical URIs with host=localhost:8080 (its
+        # LO_ID_CONFIG_HOST). Keep them as-is — MCP rewrites outbound HTTP
+        # to ne-one-server via OUTBOUND_HOST_REWRITES while still matching
+        # bodies against the canonical localhost form.
         SEED_URI_FILE.write_text(location, encoding="utf-8")
         print(f"seeded_uri={location}")
         print(f"wrote {SEED_URI_FILE}")
