@@ -61,8 +61,8 @@ async def update_logistics_object(
     input: UpdateInput, client: OneRecordClient, ontology: Ontology
 ) -> dict:
     current = await client.get(input.object_uri)
-    revision = current.get("_headers", {}).get("ETag") or current.get("_headers", {}).get(
-        "Last-Modified"
+    revision = current.get("_headers", {}).get("etag") or current.get("_headers", {}).get(
+        "last-modified"
     )
     change_body = build_change(
         object_uri=input.object_uri,
