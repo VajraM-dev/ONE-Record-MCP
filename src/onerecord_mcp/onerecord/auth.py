@@ -13,8 +13,6 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
-import pendulum
-
 from onerecord_mcp.cache.redis import RedisTokenCache
 from onerecord_mcp.config import (
     BasicAuth,
@@ -204,6 +202,3 @@ def build_registry(nodes, cache: RedisTokenCache | None) -> AuthRegistry:
     for n in nodes:
         reg.add(build_strategy(n, cache))
     return reg
-
-
-_ = pendulum
