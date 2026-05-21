@@ -28,3 +28,6 @@ smoke-reports/
 
 # Docker
 .docker/
+
+CLAUDE.md
+docs/
